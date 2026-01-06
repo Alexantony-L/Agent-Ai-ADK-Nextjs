@@ -1,0 +1,79 @@
+import { NextRequest, NextResponse } from "next/server";
+import { exec } from "child_process";
+import { promisify } from "util";
+import fs from "fs/promises";
+import path from "path";
+import os from "os";
+import { OpenAI } from "openai";
+import { createReadStream } from "fs";
+
+const execAsync = promisify(exec);
+
+export async function POST(request: NextRequest) {
+  let filePath: string | null = null;
+  
+  try {
+    const { url } = await request.json();
+    filePath = path.join(os.tmpdir(), `audio_${Date.now()}.%(ext)s`);
+    
+    const projectRoot = process.cwd();
+    const ytDlpPath = path.join(projectRoot, 'bin', 'yt-dlp.exe');
+    const ffmpegPath = 'D:\\Alex\\ffmpeg\\bin';
+    
+    // ✅ NO COOKIES + MAX BYPASS FLAGS
+    const ytDlpCommand = `"${ytDlpPath}" ` +
+      `--ffmpeg-location "${ffmpegPath}" ` +
+      `--extractor-args "youtube:player_client=ios" ` +
+      `-f "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best" ` +
+      `--no-check-certificate ` +
+      `--sleep-interval 1 ` +
+      `--max-sleep-interval 5 ` +
+      `-o "${filePath}" ` +
+      `"${url}"`;
+    
+    console.log("Running safe yt-dlp...");
+    const { stdout, stderr } = await execAsync(ytDlpCommand, { timeout: 120000 });
+    
+    // Find audio file
+    const files = await fs.readdir(os.tmpdir());
+    const audioFile = files.find(f => 
+      f.includes('audio_') && 
+      /\.(mp4|m4a|webm|mp3)$/.test(f)
+    );
+    
+    if (!audioFile) {
+      throw new Error("No audio downloaded. Try regular YouTube video (not Shorts)");
+    }
+
+    const finalFilePath = path.join(os.tmpdir(), audioFile);
+    const stats = await fs.stat(finalFilePath);
+    if (stats.size < 300) {
+      throw new Error(`File too small: ${stats.size} bytes`);
+    }
+
+    console.log(`✅ ${Math.round(stats.size / 1024)}KB ready!`);
+
+    const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY! });
+    const transcription = await client.audio.transcriptions.create({
+      file: createReadStream(finalFilePath),
+      model: "whisper-1",
+    });
+
+    await fs.unlink(finalFilePath);
+    return NextResponse.json({ text: transcription.text });
+
+  } catch (err: any) {
+    if (filePath) {
+      const files = await fs.readdir(os.tmpdir()).catch(() => []);
+      const tempFiles = files.filter(f => f.includes('audio_'));
+      for (const tempFile of tempFiles) {
+        await fs.unlink(path.join(os.tmpdir(), tempFile)).catch(() => {});
+      }
+    }
+
+    return NextResponse.json({ 
+      error: err.message,
+      tip: "Shorts are tricky. Try: https://youtube.com/watch?v=... (regular video)"
+    }, { status: 500 });
+  }
+}
