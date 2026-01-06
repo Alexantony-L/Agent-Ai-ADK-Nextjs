@@ -24,7 +24,7 @@ export async function POST(request: NextRequest) {
     const transcript = await YoutubeTranscript.fetchTranscript(videoId);
     
     // Combine all text segments
-    const fullText = transcript.map(segment => segment.text).join(' ');
+    const fullText = transcript.map(s => s.text).join(' ');
 
     console.log(`✅ Transcript ready: ${transcript} segments`);
 
